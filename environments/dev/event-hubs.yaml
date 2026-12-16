@@ -1,0 +1,11 @@
+# Optional Event Hubs namespace for streaming (Entra ID only, private endpoint when
+# networking.yaml private_endpoints.enabled). Databricks reads with a Unity Catalog service credential
+# on the access connector (Azure Event Hubs Data Receiver).
+enabled: false
+namespace_name: evhns-pure-dev
+sku: Standard
+capacity: 1
+hubs:
+  events:
+    partitions: 2
+    retention_days: 1

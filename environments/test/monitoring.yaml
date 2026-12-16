@@ -1,0 +1,22 @@
+log_analytics:
+  enabled: true
+  name: log-pure-test
+  retention_days: 30
+# Resource logs → Log Analytics (only with log_analytics.enabled): category group allLogs | audit, null = off.
+diagnostics:
+  workspace: allLogs
+  lake: audit                        # blob service
+  key_vault: audit
+  cmk_vault: audit
+  data_factory: allLogs
+  event_hubs: allLogs
+  network_security_perimeter: allLogs
+# VNet flow logs to a dedicated storage account (+ traffic analytics in Log Analytics).
+flow_logs:
+  enabled: false
+  storage_account_name: stpuretestflowlogs
+  retention_days: 30
+  traffic_analytics: false
+  network_watcher_name: NetworkWatcher_westeurope  # created by Azure per region
+  network_watcher_resource_group: NetworkWatcherRG
+  create_network_watcher: false

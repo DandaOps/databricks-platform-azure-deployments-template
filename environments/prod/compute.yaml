@@ -1,0 +1,59 @@
+# Cluster policy bundles-<product>: jobs only, CAN_USE for bundles-<product>-prod; bundles choose sizes within these limits.
+policies:
+  sales:
+    node_types: [Standard_D4ds_v5, Standard_D8ds_v5]
+    max_workers: 8
+    max_clusters_per_user: null        # cap per principal (null = unlimited)
+    policy_family_id: null             # e.g. job-cluster: rules become overrides of that family
+    instance_pools: []                 # pools allowed in the policy (pools listing the product are added)
+    libraries: []                      # on every cluster: [{pypi: pkg==1.0}, {maven: g:a:v}, {whl|jar|requirements: /Volumes/...}]
+    # Opt-in policy interactive-<product> for humans (all-purpose clusters, auto-termination enforced).
+    interactive:
+      enabled: false
+      user_groups: [data-engineers]
+      autotermination_minutes: 30      # fixed; set autotermination_max_minutes for a range
+      autotermination_max_minutes: null
+instance_pools: {}
+#  small:
+#    node_type: Standard_D4ds_v5
+#    max_capacity: 10
+#    idle_minutes: 10
+#    alternate_node_types: []          # up to 5 fallbacks when node_type has no capacity
+#    availability: null                # AWS ON_DEMAND | SPOT, Azure ON_DEMAND_AZURE | SPOT_AZURE
+#    products: [sales]                  # CAN_ATTACH_TO for bundles-<product>-prod
+# Shared SQL warehouse: same name in every environment (DAB looks it up), CAN_USE for groups and products.
+warehouses:
+  wh-shared:
+    size: 2X-Small
+    max_clusters: 2
+    serverless: true
+    warehouse_type: PRO                # PRO | CLASSIC | REALTIME (serverless: PRO or REALTIME)
+    enable_photon: true
+    spot_instance_policy: null         # COST_OPTIMIZED | RELIABILITY_OPTIMIZED (classic/pro)
+    statement_timeout: null            # seconds a query may run (null = unchanged, 0 = clear)
+    channel: null                      # CURRENT | PREVIEW (null = unchanged)
+    max_dbu: null                      # REALTIME only: DBU/hour cap (Public Preview; 1 cluster, Photon, serverless)
+    tags: {}
+    user_groups: [data-analysts, data-engineers]
+    products: [sales]
+# Default serverless computes (preview APIs, authoritative ACL): null = unchanged (all users).
+serverless_compute:
+  interactive_groups: null             # e.g. [data-engineers]
+  automated_groups: null               # e.g. [data-engineers]; bundles SPs are always added
+# Workspace base environments for serverless notebooks/jobs (max 10, every user can select them).
+# filepath: environment YAML (environment_version + dependencies) in a UC volume or workspace folder that
+# users can read and only admins can write. Dependencies download from PyPI or the configured index
+# (serverless egress: allow the index in the account network policy when restricted).
+base_environments: {}
+#  analytics:                           # ID: 4-63 chars a-z 0-9 -
+#    display_name: Analytics
+#    filepath: /Workspace/Platform/environments/analytics.yaml  # admin-owned folder
+#    type: CPU                          # CPU | GPU
+default_base_environment:              # default for new notebooks (null = unchanged)
+  cpu: null                            # base_environments ID
+  gpu: null
+# Workspace-wide SQL warehouse settings; any change restarts running warehouses. Data access stays in Unity Catalog.
+sql_global_config:
+  enabled: false
+  security_policy: DATA_ACCESS_CONTROL # DATA_ACCESS_CONTROL | NONE | PASSTHROUGH
+  sql_config_params: {}                # e.g. {ANSI_MODE: "true", TIMEZONE: UTC}

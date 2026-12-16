@@ -1,0 +1,69 @@
+# One catalog per product: prod_<product>, ISOLATED to this workspace,
+# with schema landing + volume files (ADF writes, DAB file-arrival triggers read).
+catalogs:
+  sales:
+    reader_groups: [data-analysts]
+    owner: null                        # group owning the catalog (must include deployer-prod); null = deployer-prod
+    predictive_optimization: null      # ENABLE | DISABLE | INHERIT (null = inherit from the metastore)
+    bindings: {}                       # other workspaces: {<workspace_id>: READ_ONLY | READ_WRITE}
+    tags: {}                           # tags on catalog prod_sales, e.g. {sensitivity: internal} (null value = key only)
+    landing_tags: {}                   # tags on schema landing; governed tags: only the values allowed by tag_policies
+    data_classification: null          # {} = scan all schemas | {included_schemas: [..]} | {excluded_schemas: [..]}
+                                       # + auto_tagging: {class.email: true} (Public Preview)
+    anomaly_detection: {}              # schema-level: {<schema>: {excluded_tables: [], notify: [platform-alerts]}}
+                                       # (schemas deployed by the product first; table monitors live in DAB)
+    access_requests: null              # Public Preview: {emails: [..] (max 5), url: https://...} for requests on the catalog
+    policies: {}                       # ABAC row filter / column mask on governed tags (functions must exist):
+    #  mask-email:
+    #    type: COLUMN_MASK                # ROW_FILTER | COLUMN_MASK
+    #    schema: null                     # null = whole catalog, else a schema of the product
+    #    to: [account users]
+    #    except: [data-engineers]
+    #    when: "hasTagValue('sensitivity', 'confidential')"
+    #    match_columns: [{alias: email, condition: "hasTag('class.email')"}]
+    #    function: prod_sales.governance.mask_email   # deployer-prod needs EXECUTE
+    #    on_column: email                 # COLUMN_MASK only
+    #    using: []                        # extra arguments: [{alias: x} | {constant: "4"}]
+# Privileges of bundles-<product>-prod on its catalog (add e.g. CREATE_MODEL, CREATE_MATERIALIZED_VIEW).
+bundles_privileges: [USE_CATALOG, USE_SCHEMA, CREATE_SCHEMA, CREATE_TABLE, CREATE_FUNCTION, CREATE_VOLUME, SELECT, MODIFY, READ_VOLUME, WRITE_VOLUME]
+reader_privileges: [USE_CATALOG, USE_SCHEMA, SELECT, READ_VOLUME]   # add EXECUTE for functions
+browse_principals: []                  # e.g. ["account users"]: BROWSE (metadata only) on every product catalog
+lake_bindings: []                      # other workspace IDs bound to the lake credential + external location
+file_events: false                     # managed file events on the lake external location (faster file triggers)
+catalog_tags: {}                       # tags on every product catalog, e.g. {cost_center: "4711"}
+# Service credentials svc-pure-prod-<name> (purpose SERVICE), ACCESS for the products' bundles SPs.
+# Needs deployer_features: [service_credentials] in account/metastores.yaml.
+service_credentials: {}
+#  events:
+#    products: [sales]
+#    # Azure: the lake access connector; grant it RBAC on the target service in Azure.
+# Lakehouse Federation: connection prod_<name> + foreign catalogs prod_<catalog> (deployer_features: [connections]).
+connections: {}
+#  crm:
+#    type: POSTGRESQL
+#    options: {host: crm.example.internal, port: "5432", user: reader, password: "{{secrets/prod_sales.landing.crm_password}}"}
+#    secret_options_version: null       # or 1, 2, …: send TF_VAR_connection_secrets["crm"] write-only
+#    users: [data-engineers]            # USE_CONNECTION
+#    foreign_catalogs:
+#      crm: {options: {database: crm}, reader_groups: [data-analysts], products: [sales]}
+#  mcp_tickets:                        # product set: schema-level prod_sales.landing.mcp_tickets (MCP over HTTP for
+#    type: HTTP                         # DAB AI Gateway mcp_services), USE_CONNECTION for bundles-sales-prod
+#    product: sales
+#    schema: landing                    # default; another schema must exist and allow deployer-prod CREATE_CONNECTION
+#    options: {host: "https://mcp.example.com", port: "443", base_path: /mcp, is_mcp_connection: "true"}
+#    secret_options_version: 1          # TF_VAR_connection_secrets["mcp_tickets"] = {bearer_token = "..."} (write-only)
+#    # serverless egress: allow mcp.example.com in the network policy (account/network-policies.yaml)
+# Delta Sharing (Databricks-to-Databricks), only in the metastore governance_env (deployer_features: [sharing]).
+sharing: {}
+#  shares:
+#    sales-gold: {schemas: [prod_sales.gold], tables: [], recipients: [partner]}
+#  recipients:
+#    partner: {sharing_identifier: "azure:westeurope:00000000-0000-0000-0000-000000000000"}
+# Delta Sharing recipient side (Databricks-to-Databricks): catalog prod_<name> from a share received from
+# another metastore (the provider object appears automatically). Needs deployer_features: [providers].
+received_shares: {}
+#  partner_sales: {provider: partner-co, share: sales, reader_groups: [data-analysts], products: [sales]}
+# Public Preview. Discover domains (account-wide) on governed tags from account/metastores.yaml tag_policies,
+# only in the metastore governance_env. Key "<parent>/<name>" = subdomain (one level).
+domains: {}
+#  finance: {subtitle: Financial data, icon: {name: BANK, color: "#1B5E20"}, business_owners: [data-analysts], technical_owners: [platform-admins]}

@@ -1,0 +1,317 @@
+# ORCHESTRATOR — <customer>-databricks-platform-deployments
+# pull_request        → static: validate every stage of the PR's framework version (no credentials, no token).
+# pull_request_target → PLAN of every affected stage in every environment (account, dev, test, prod) before merge.
+#                       The workflow code is main's (a pull request cannot change what runs); from the pull request
+#                       only the YAML is read, as data. Terraform code = framework version in main's cicd.yaml.
+#                       Same-repository pull requests only (never forks). Plans only, never apply, -lock=false.
+# push to main        → per stage: plan → apply (env <id>, main only, reviewers) of the exact tfplan.
+# Least privilege: every GitHub environment is main-only, so a workflow edited in a pull request (event
+# pull_request, ref refs/pull/<n>/merge) gets no token at all; 2-cloud plans use the read-only reader-<env>.
+# Rule: earliest changed stage + all later stages. Order = explicit job chain (no matrix).
+# Nothing runs in the template repository itself (detect is skipped there).
+name: platform
+on:
+  pull_request:
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: platform-${{ github.event_name == 'push' && 'apply' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+jobs:
+  detect:
+    # pull_request_target: only pull requests from this repository, never from forks
+    if: ${{ !github.event.repository.is_template && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # push: find the last successfully deployed commit
+    outputs:
+      mode: ${{ github.event_name == 'push' && 'apply' || 'plan' }}
+      deployments_sha: ${{ steps.cfg.outputs.deployments_sha }}
+      framework_repo: ${{ steps.cfg.outputs.framework_repo }}
+      framework_ref: ${{ steps.cfg.outputs.framework_ref }}
+      cloud: ${{ steps.cfg.outputs.cloud }}
+      runner: ${{ steps.cfg.outputs.runner }}
+      account_1: ${{ steps.detect.outputs.account_1 }}
+      dev_2: ${{ steps.detect.outputs.dev_2 }}
+      dev_3: ${{ steps.detect.outputs.dev_3 }}
+      dev_4: ${{ steps.detect.outputs.dev_4 }}
+      test_2: ${{ steps.detect.outputs.test_2 }}
+      test_3: ${{ steps.detect.outputs.test_3 }}
+      test_4: ${{ steps.detect.outputs.test_4 }}
+      prod_2: ${{ steps.detect.outputs.prod_2 }}
+      prod_3: ${{ steps.detect.outputs.prod_3 }}
+      prod_4: ${{ steps.detect.outputs.prod_4 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # pull_request_target: the pull request's merge commit — YAML read as data, nothing from it is executed
+          ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: cfg
+        name: read cicd.yaml + account.yaml
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TRUSTED_SHA: ${{ github.sha }} # pull_request_target: last commit on main (the code that is running)
+        run: |
+          set -euo pipefail
+          # framework (= Terraform code) and cloud come from main for pull_request_target, so a pull request can
+          # never choose the code that runs with a token; otherwise from the checked-out commit
+          rev=HEAD
+          if [ "$EVENT_NAME" = pull_request_target ]; then rev=$TRUSTED_SHA; fi
+          git show "$rev:cicd.yaml" > "$RUNNER_TEMP/cicd.yaml"
+          git show "$rev:account/account.yaml" > "$RUNNER_TEMP/account.yaml"
+          cloud=$(yq '.cloud' "$RUNNER_TEMP/account.yaml")
+          case "$cloud" in azure|aws) ;; *) echo "::error::account/account.yaml: cloud must be azure|aws, got '$cloud'"; exit 1 ;; esac
+          ref=$(yq '.framework.ref' "$RUNNER_TEMP/cicd.yaml")
+          if [ "$EVENT_NAME" = pull_request_target ] && ! git diff --quiet "$rev" HEAD -- cicd.yaml; then
+            echo "::warning::cicd.yaml is changed in this pull request: these plans use the framework of main ($ref); the new version is validated by 'static' and planned after merge."
+          fi
+          {
+            echo "deployments_sha=$(git rev-parse HEAD)"
+            echo "framework_repo=$(yq '.framework.repository' "$RUNNER_TEMP/cicd.yaml")"
+            echo "framework_ref=$ref"
+            echo "runner=$(yq '.runner // "ubuntu-latest"' "$RUNNER_TEMP/cicd.yaml")"
+            echo "cloud=$cloud"
+          } >> "$GITHUB_OUTPUT"
+      - id: detect
+        name: earliest changed stage per environment
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          ENVS: dev test prod # must match the job chain below
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+          case "$EVENT_NAME" in
+            pull_request|pull_request_target) base=$PR_BASE_SHA ;;
+            push)
+              # last successfully deployed commit, not the push's "before" commit: GitHub cancels a pending run when a newer
+              # one is queued, and a failed run must be retried, so their changes are included here
+              if ! base=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow platform.yml --branch main --event push \
+                            --status success --limit 1 --json headSha --jq '.[0].headSha // ""' 2>&1); then
+                echo "::warning::could not read the last successful run (${base}); planning every stage (safe, but slower)"
+                base=
+              fi ;;
+            *) base= ;;
+          esac
+          echo "changes since: ${base:-<none> → everything}"
+          if [ "$EVENT_NAME" = workflow_dispatch ] || [ -z "$base" ] || [ "$base" = "$zero" ] \
+             || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            changed=cicd.yaml # dispatch / first push / unknown base → everything
+          else
+            changed=$(git diff --name-only "$base" HEAD)
+          fi
+          declare -A from
+          for e in $ENVS; do from[$e]=9; done
+          acct=9
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              cicd.yaml|account/*.yaml|account/*.yml) acct=1 ;;
+              environments/*/*.yaml|environments/*/*.yml)
+                e=${f#environments/}; e=${e%%/*}
+                n=${f##*/}; n=${n%.*}
+                if [ -z "${from[$e]+x}" ]; then
+                  echo "::error::environments/$e is not in the job chain ($ENVS)"; exit 1
+                fi
+                case "$n" in unity-catalog|compute|security) s=4 ;; *) s=2 ;; esac
+                if [ "$s" -lt "${from[$e]}" ]; then from[$e]=$s; fi ;;
+              *) ;; # README, docs, CODEOWNERS … → nothing to deploy
+            esac
+          done <<< "$changed"
+          { [ "$acct" -eq 1 ] && echo account_1=true || echo account_1=false; } >> "$GITHUB_OUTPUT"
+          for e in $ENVS; do
+            f=${from[$e]}
+            if [ "$acct" -eq 1 ]; then f=2; fi # stage 1 changed → stages 2..4 everywhere
+            for n in 2 3 4; do
+              if [ "$f" -le "$n" ]; then echo "${e}_${n}=true"; else echo "${e}_${n}=false"; fi
+            done >> "$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  static:
+    needs: detect
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # no id-token: this job runs the pull request's own workflow code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.detect.outputs.framework_repo }}
+          ref: ${{ needs.detect.outputs.framework_ref }}
+          path: framework
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: validate all stages (no backend, no credentials)
+        env:
+          CLOUD: ${{ needs.detect.outputs.cloud }}
+        run: |
+          set -euo pipefail
+          for d in framework/stages/*/"$CLOUD"; do
+            terraform -chdir="$d" init -backend=false -input=false -lockfile=readonly >/dev/null
+            terraform -chdir="$d" validate
+          done
+
+  account-1:
+    needs: detect
+    if: github.event_name != 'pull_request' && needs.detect.outputs.account_1 == 'true'
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 1-account
+      identity: account
+      target_env: ""
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  dev-2:
+    needs: [detect, account-1]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.dev_2 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 2-cloud
+      identity: dev
+      target_env: dev
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  dev-3:
+    needs: [detect, dev-2]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.dev_3 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 3-registration
+      identity: account
+      target_env: dev
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  dev-4:
+    needs: [detect, dev-3]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.dev_4 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 4-workspace
+      identity: dev
+      target_env: dev
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  test-2:
+    needs: [detect, dev-4]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.test_2 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 2-cloud
+      identity: test
+      target_env: test
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  test-3:
+    needs: [detect, test-2]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.test_3 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 3-registration
+      identity: account
+      target_env: test
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  test-4:
+    needs: [detect, test-3]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.test_4 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 4-workspace
+      identity: test
+      target_env: test
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  prod-2:
+    needs: [detect, test-4]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.prod_2 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 2-cloud
+      identity: prod
+      target_env: prod
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  prod-3:
+    needs: [detect, prod-2]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.prod_3 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 3-registration
+      identity: account
+      target_env: prod
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}
+
+  prod-4:
+    needs: [detect, prod-3]
+    if: ${{ !failure() && !cancelled() && github.event_name != 'pull_request' && needs.detect.outputs.prod_4 == 'true' }}
+    uses: ./.github/workflows/_stage.yml
+    with:
+      stage: 4-workspace
+      identity: prod
+      target_env: prod
+      mode: ${{ needs.detect.outputs.mode }}
+      deployments_sha: ${{ needs.detect.outputs.deployments_sha }}
+      cloud: ${{ needs.detect.outputs.cloud }}
+      framework_repo: ${{ needs.detect.outputs.framework_repo }}
+      framework_ref: ${{ needs.detect.outputs.framework_ref }}
+      runner: ${{ needs.detect.outputs.runner }}

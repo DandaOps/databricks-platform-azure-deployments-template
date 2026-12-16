@@ -1,0 +1,18 @@
+enabled: true
+name: kv-pure-dev
+purge_protection: true
+permission_model: access_policy     # Key Vault-backed secret scopes support only access policies
+# Needed for Key Vault-backed secret scopes (tenant specific):
+#   az ad sp show --id 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d --query id -o tsv
+azure_databricks_sp_object_id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+# Customer-managed keys in a separate RBAC vault (purge protection on). Managed services CMK cannot be
+# disabled later; managed disks / DBFS root need the key available at all times. cmk.firewall: true makes
+# key creation a private data-plane call (CI runner inside the network).
+cmk:
+  enabled: false
+  key_vault_name: kv-pure-dev-cmk
+  managed_services: false            # notebooks, secrets, queries (needs azure_databricks_sp_object_id)
+  managed_disks: false               # cluster VM disks
+  dbfs_root: false                   # workspace storage account
+  rotate_after: P1Y                  # automatic key rotation (ISO 8601)
+  firewall: false

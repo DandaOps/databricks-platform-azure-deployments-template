@@ -1,0 +1,13 @@
+enabled: true
+name: adf-pure-dev
+# false locks ADF Studio out unless ADF has its own private endpoints (not managed here).
+public_network_enabled: true
+managed_vnet: false                  # managed virtual network + Azure integration runtime
+managed_private_endpoints: false     # lake dfs + blob (needs managed_vnet); approve them on the storage account
+# Azure Databricks linked service with the ADF managed identity (Contributor on the workspace).
+databricks_linked_service:
+  enabled: false
+  existing_cluster_id: null          # null = new job cluster per activity
+  cluster_version: 17.3.x-scala2.13
+  node_type: Standard_D4ds_v5
+  max_workers: 2

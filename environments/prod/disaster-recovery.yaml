@@ -1,0 +1,15 @@
+# Managed disaster recovery (gated: Databricks enables it for the account; Mission Critical add-on on both
+# workspaces in the account console → Workspaces → Add-ons; Premium). The secondary environment is a
+# normal environment in another region with its own metastore (no catalogs named like the replicated ones).
+# Set enabled: true in BOTH environments, primary: only in the secondary — its 3-registration creates
+# the stable URL and the failover group after stages 2–4 of both environments ran.
+# Cloud side: allow both regions' serverless on both lakes (networking.yaml serverless_service_tags,
+# e.g. AzureDatabricksServerless.<other region>); with egress control, account network policies too.
+disaster_recovery:
+  enabled: false
+  primary: null                       # secondary only: environment to protect (initial primary)
+  replicate_workspace_assets: true    # notebooks, jobs, warehouses, … (needed for bundles and stable URLs)
+  stable_url: true                    # account-level URL + stable workspace ID that follows the primary
+  catalogs: []                        # products of the primary to replicate: <primary>_<product> (empty = assets only)
+  replica_prefix: null                # path in this lake for replicated data (null = replica-<primary>/)
+  serverless_private_endpoints: false # NCC dfs + blob endpoints to the other lake in both NCCs (serverless.private_endpoints)

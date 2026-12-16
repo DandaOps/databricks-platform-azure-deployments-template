@@ -1,0 +1,12 @@
+# Serverless egress network policies (account). Environments attach one in databricks.yaml network_policy;
+# without it a workspace keeps default-policy. Storage behind Unity Catalog external locations needs no entry.
+network_policies: {}
+#  restricted:
+#    restriction_mode: RESTRICTED_ACCESS   # FULL_ACCESS | RESTRICTED_ACCESS
+#    enforcement_mode: DRY_RUN             # DRY_RUN (log only) | ENFORCED
+#    allowed_domains: [pypi.org, files.pythonhosted.org]
+#    # RESTRICTED_ACCESS also blocks AI Gateway / agents: add external model provider hosts (e.g. api.openai.com,
+#    # <resource>.openai.azure.com) and the host of every MCP HTTP connection (unity-catalog.yaml connections); a Unity
+#    # Catalog connection does not allow its destination. Hosts of NCC private endpoint rules are allowed automatically.
+#    allowed_storage:
+#      - {type: AZURE_STORAGE, azure_storage_account: stpureshared, azure_storage_service: dfs}

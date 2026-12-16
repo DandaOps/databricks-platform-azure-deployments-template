@@ -1,0 +1,10 @@
+# GitHub Actions are pinned to commit SHAs (the version is in the comment); Dependabot proposes updates.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

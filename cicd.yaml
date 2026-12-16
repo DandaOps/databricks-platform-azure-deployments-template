@@ -1,0 +1,5 @@
+# Which framework version this deployment uses (tag or commit SHA — never a branch).
+framework:
+  repository: DandaOps/databricks-platform-framework
+  ref: v0.1.0
+runner: ubuntu-latest

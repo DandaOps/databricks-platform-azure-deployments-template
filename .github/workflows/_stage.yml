@@ -1,0 +1,230 @@
+# EXECUTOR — one stage, one environment.
+#   plan  job: 2-cloud → env "<env>-read" (read-only reader-<env>) · 1, 3, 4 → env "<identity>-plan" (deployer)
+#              → step summary (+ tfplan artifact when mode = apply)
+#   apply job: env "<identity>" (deployer, reviewers) → applies the EXACT tfplan; only on push to main
+# Every environment is main-only. Pull-request plans arrive as pull_request_target: this file is main's, the
+# deployments checkout (deployments_sha) is data only — it is checked for symlinks and non-YAML content and
+# never executed. Plans that are not applied run with -lock=false.
+name: _stage
+on:
+  workflow_call:
+    inputs:
+      stage:          { type: string, required: true }  # 1-account | 2-cloud | 3-registration | 4-workspace
+      identity:       { type: string, required: true }  # account | dev | test | prod
+      target_env:     { type: string, required: true }  # "" for 1-account, else dev | test | prod (config folder)
+      mode:           { type: string, required: true }  # plan | apply
+      deployments_sha: { type: string, required: true } # commit of the deployments repository (PR: merge commit)
+      cloud:          { type: string, required: true }  # azure | aws
+      framework_repo: { type: string, required: true }
+      framework_ref:  { type: string, required: true }
+      runner:         { type: string, required: false, default: ubuntu-latest }
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  # apply runs are serialized per state; plan-only runs (pull requests) never write state and run in parallel
+  group: ${{ inputs.mode == 'apply' && format('tfstate-{0}-{1}-{2}', inputs.identity, inputs.stage, inputs.target_env) || format('plan-{0}-{1}-{2}-{3}', github.run_id, inputs.identity, inputs.stage, inputs.target_env) }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: plan ${{ inputs.stage }} ${{ inputs.target_env }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    environment: ${{ inputs.stage == '2-cloud' && format('{0}-read', inputs.identity) || format('{0}-plan', inputs.identity) }}
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_config_dir: ${{ github.workspace }}/deployments
+      TF_VAR_environment: ${{ inputs.target_env }}
+      # Azure 2-cloud: the apply identity gets the Key Vault rights, even when the plan is made by the reader
+      TF_VAR_deployer_principal_id: ${{ vars.DEPLOYER_PRINCIPAL_ID }}
+      ARM_USE_OIDC: ${{ inputs.cloud == 'azure' && 'true' || '' }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      # 2-cloud plan (<env>-read, reader identity): no Databricks identity — stage 2 makes no Databricks API calls
+      # (AWS: client-side policy data sources only)
+      DATABRICKS_AUTH_TYPE: ${{ inputs.stage != '2-cloud' && (inputs.cloud == 'azure' && 'github-oidc-azure' || 'github-oidc') || '' }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: framework/stages/${{ inputs.stage }}/${{ inputs.cloud }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.deployments_sha }}
+          path: deployments
+          persist-credentials: false
+      - name: deployments are data only
+        working-directory: deployments
+        run: |
+          set -euo pipefail
+          # YAML is read by Terraform with file(); a symlink could point at runner files (e.g. /proc/self/environ)
+          links=$(find . -path ./.git -prune -o -type l -print)
+          if [ -n "$links" ]; then echo "::error::symlinks are not allowed in the deployments repository: $links"; exit 1; fi
+          other=$(find account environments -type f ! -name '*.yaml' ! -name '*.yml' ! -name '*.md' ! -name '.gitkeep' -print)
+          if [ -n "$other" ]; then echo "::error::only YAML is allowed in account/ and environments/: $other"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.framework_repo }}
+          ref: ${{ inputs.framework_ref }}
+          path: framework
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: terraform init
+        env:
+          STAGE: ${{ inputs.stage }}
+          IDENTITY: ${{ inputs.identity }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          CLOUD: ${{ inputs.cloud }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
+          TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+          TFSTATE_REGION: ${{ vars.TFSTATE_REGION }}
+        run: |
+          set -euo pipefail
+          # state: account → 1-account.tfstate · 3-registration/<env>.tfstate | <env> → 2-cloud.tfstate · 4-workspace.tfstate
+          key="${STAGE}.tfstate"
+          if [ "$IDENTITY" = account ] && [ -n "$TARGET_ENV" ]; then key="${STAGE}/${TARGET_ENV}.tfstate"; fi
+          if [ "$CLOUD" = azure ]; then
+            terraform init -lockfile=readonly \
+              -backend-config="storage_account_name=${TFSTATE_STORAGE_ACCOUNT}" \
+              -backend-config="container_name=${TFSTATE_CONTAINER}" \
+              -backend-config="key=${key}"
+          else
+            terraform init -lockfile=readonly \
+              -backend-config="bucket=${TFSTATE_BUCKET}" \
+              -backend-config="region=${TFSTATE_REGION}" \
+              -backend-config="key=${TFSTATE_CONTAINER}/${key}"
+          fi
+      - name: terraform plan
+        id: plan
+        env:
+          STAGE: ${{ inputs.stage }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -uo pipefail
+          # no lock: the read-only identity (2-cloud) cannot take it, and plan-only runs are never applied;
+          # a saved plan made from a stale state is rejected by apply
+          lock=(); if [ "$STAGE" = 2-cloud ] || [ "$MODE" != apply ]; then lock=(-lock=false); fi
+          terraform plan "${lock[@]}" -detailed-exitcode -out=tfplan
+          rc=$?
+          case $rc in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true"  >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+          {
+            echo "### terraform plan — ${STAGE} ${TARGET_ENV}"
+            echo '```'
+            terraform show -no-color tfplan | tail -c 900000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: upload tfplan
+        if: inputs.mode == 'apply' && steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tfplan-${{ inputs.identity }}-${{ inputs.stage }}-${{ inputs.target_env }}-${{ github.run_attempt }}
+          path: framework/stages/${{ inputs.stage }}/${{ inputs.cloud }}/tfplan
+          retention-days: 1
+          if-no-files-found: error
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+
+  apply:
+    name: apply ${{ inputs.stage }} ${{ inputs.target_env }}
+    needs: plan
+    if: github.event_name == 'push' && inputs.mode == 'apply' && needs.plan.outputs.changes == 'true'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    environment: ${{ inputs.identity }}
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_config_dir: ${{ github.workspace }}/deployments
+      TF_VAR_environment: ${{ inputs.target_env }}
+      # Azure 2-cloud: the apply identity gets the Key Vault rights, even when the plan is made by the reader
+      TF_VAR_deployer_principal_id: ${{ vars.DEPLOYER_PRINCIPAL_ID }}
+      ARM_USE_OIDC: ${{ inputs.cloud == 'azure' && 'true' || '' }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      DATABRICKS_AUTH_TYPE: ${{ inputs.cloud == 'azure' && 'github-oidc-azure' || 'github-oidc' }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: framework/stages/${{ inputs.stage }}/${{ inputs.cloud }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.deployments_sha }}
+          path: deployments
+          persist-credentials: false
+      - name: deployments are data only
+        working-directory: deployments
+        run: |
+          set -euo pipefail
+          # YAML is read by Terraform with file(); a symlink could point at runner files (e.g. /proc/self/environ)
+          links=$(find . -path ./.git -prune -o -type l -print)
+          if [ -n "$links" ]; then echo "::error::symlinks are not allowed in the deployments repository: $links"; exit 1; fi
+          other=$(find account environments -type f ! -name '*.yaml' ! -name '*.yml' ! -name '*.md' ! -name '.gitkeep' -print)
+          if [ -n "$other" ]; then echo "::error::only YAML is allowed in account/ and environments/: $other"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.framework_repo }}
+          ref: ${{ inputs.framework_ref }}
+          path: framework
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: terraform init
+        env:
+          STAGE: ${{ inputs.stage }}
+          IDENTITY: ${{ inputs.identity }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          CLOUD: ${{ inputs.cloud }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
+          TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+          TFSTATE_REGION: ${{ vars.TFSTATE_REGION }}
+        run: |
+          set -euo pipefail
+          # state: account → 1-account.tfstate · 3-registration/<env>.tfstate | <env> → 2-cloud.tfstate · 4-workspace.tfstate
+          key="${STAGE}.tfstate"
+          if [ "$IDENTITY" = account ] && [ -n "$TARGET_ENV" ]; then key="${STAGE}/${TARGET_ENV}.tfstate"; fi
+          if [ "$CLOUD" = azure ]; then
+            terraform init -lockfile=readonly \
+              -backend-config="storage_account_name=${TFSTATE_STORAGE_ACCOUNT}" \
+              -backend-config="container_name=${TFSTATE_CONTAINER}" \
+              -backend-config="key=${key}"
+          else
+            terraform init -lockfile=readonly \
+              -backend-config="bucket=${TFSTATE_BUCKET}" \
+              -backend-config="region=${TFSTATE_REGION}" \
+              -backend-config="key=${TFSTATE_CONTAINER}/${key}"
+          fi
+      - name: download reviewed tfplan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tfplan-${{ inputs.identity }}-${{ inputs.stage }}-${{ inputs.target_env }}-${{ github.run_attempt }}
+          path: framework/stages/${{ inputs.stage }}/${{ inputs.cloud }}
+      - name: terraform apply (exact plan)
+        run: terraform apply tfplan

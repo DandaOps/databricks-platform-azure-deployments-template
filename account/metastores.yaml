@@ -1,0 +1,17 @@
+# One metastore per region. Workspaces reference it by name in databricks.yaml.
+metastores:
+  pure-westeurope:
+    region: westeurope
+    # Stage 3 of this environment manages metastore-wide governance (system tables, allowlists, tags).
+    governance_env: prod
+    # Extra metastore privileges for deployer-<env> (stage 3) for features used in unity-catalog.yaml:
+    # connections, service_credentials, sharing (governance env only), providers, allowlist.
+    deployer_features: []
+    delta_sharing: null                # {scope: INTERNAL | INTERNAL_AND_EXTERNAL, token_lifetime_seconds, organization_name}
+    system_tables:
+      grants:                          # group → system schemas (USE CATALOG system + USE SCHEMA + SELECT)
+        platform-admins: [billing, access, compute, lakeflow, query]
+      enable: []                       # only schemas not enabled automatically
+    artifact_allowlist: {}             # INIT_SCRIPT | LIBRARY_JAR | LIBRARY_MAVEN → [prefixes]
+    tag_policies: {}                   # governed tags: <key>: {description, values: [...], assigners: [<group>], managers: [<group>]}
+                                       # every deployer-<env> may assign them (stage 4 tags its catalogs)

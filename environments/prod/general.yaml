@@ -1,0 +1,14 @@
+subscription_id: "33333333-3333-3333-3333-333333333333"
+tenant_id: "dddddddd-dddd-dddd-dddd-dddddddddddd"
+location: westeurope
+tags:
+  customer: pure
+  environment: prod
+  managed-by: terraform
+# Monthly cost budget on this subscription (forecast alerts). amount: null = no budget.
+budget:
+  amount: null
+  start_date: "2027-01-01T00:00:00Z"   # first day of a month
+  thresholds: [80, 100]
+  emails: []
+locks: false                         # CanNotDelete locks on workspace, lake and key vaults

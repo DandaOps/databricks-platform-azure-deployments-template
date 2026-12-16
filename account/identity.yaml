@@ -1,0 +1,30 @@
+# Account-level groups (members are managed in your IdP / SCIM, not here).
+groups:
+  - platform-admins
+  - data-engineers
+  - data-analysts
+metastore_admins_group: metastore-admins
+# Extra service principals for integrations (CI principals come from bootstrap).
+service_principals: []
+# Must match bootstrap: deployer-<id> and bundles-<product>-<env> are looked up by name.
+deployers: [account, dev, test, prod]
+products: [sales]
+# Account token federation: Databricks APIs accept tokens issued by your IdP (users / service principals
+# synced through SCIM or automatic identity management). Public keys from the issuer's well-known endpoint.
+federation_policies: {}
+#  entra:
+#    issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+#    audiences: [<application-id-uri>]   # default: the Databricks account ID
+#    subject_claim: oid                  # default: sub
+# Custom OAuth app integrations (U2M sign-in for tools). Public clients only: no client secret in state.
+oauth_apps: {}
+#  tableau:
+#    redirect_urls: [http://localhost:55555/Callback]
+#    scopes: [sql, offline_access]       # all-apis | sql | offline_access | openid | profile | email
+#    access_token_ttl_in_minutes: 60
+#    refresh_token_ttl_in_minutes: 1440
+# Group visibility for automatic identity management (all workspaces): only matching IdP groups appear in
+# search and pickers. Empty = every group visible; one filter hides all others (include the platform groups).
+visibility_filters: {}
+#  platform-groups:
+#    regex: "(platform-admins|data-engineers|data-analysts|metastore-admins)"   # or prefix: / external_id:

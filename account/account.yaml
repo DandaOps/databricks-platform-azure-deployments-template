@@ -1,0 +1,8 @@
+customer: pure                       # short lowercase name, used in resource names
+cloud: azure                         # fixed for this template (AWS: databricks-platform-aws-deployments-template)
+databricks_account_id: "00000000-0000-0000-0000-000000000000"
+state_storage_account: stpuretfstate # created by bootstrap
+# Account settings (stage 1).
+disable_legacy_features: true        # new workspaces: no DBFS root/mounts, Hive metastore, No-isolation clusters, DBR < 13.3
+personal_compute: null               # null = unchanged (Databricks default ON) | ON | DELEGATE (workspace admins grant it)
+bundles_budget_policies: true        # serverless usage policy bundles-<product>-<env> per bundles SP (cost attribution tags)

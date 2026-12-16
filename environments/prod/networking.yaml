@@ -1,0 +1,16 @@
+vnet_cidr: 10.30.0.0/16
+public_subnet: 10.30.1.0/24          # Databricks host subnet (delegated)
+private_subnet: 10.30.2.0/24         # Databricks container subnet (delegated)
+private_endpoints:
+  enabled: true                     # storage + key vault private endpoints and DNS zones
+  subnet: 10.30.3.0/24
+# Outbound path of the Databricks subnets (default outbound access is retired for new subnets):
+#   nat = NAT gateway + static public IP (stage output nat_public_ip) | firewall = 0.0.0.0/0 → firewall_ip | none
+egress:
+  type: nat
+  firewall_ip: null                  # private IP of the hub firewall / NVA (type: firewall)
+# Serverless compute → lake behind its firewall: nsp (network security perimeter, transition mode) | none.
+# The perimeter covers the lake only: Azure OpenAI accounts / MCP servers behind a firewall need NCC
+# private endpoint rules (account) or must allow the serverless outbound IPs.
+serverless_access: nsp
+serverless_service_tags: [AzureDatabricksServerless.WestEurope]  # regional tag of the workspace region

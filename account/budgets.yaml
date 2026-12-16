@@ -1,0 +1,8 @@
+# Account budgets (Public Preview): monthly e-mail alert on list-price spend, filtered by tags / workspaces.
+budgets: {}
+#  sales-monthly:
+#    amount_usd: 1000
+#    emails: [finops@example.com]
+#    tags:
+#      product: [sales]                # serverless usage carries product/environment via the usage policies
+#    workspace_ids: []                 # empty = all workspaces

@@ -1,0 +1,35 @@
+workspace_name: dbw-pure-dev
+sku: premium
+# Private Link. back_end: classic compute → control plane through a databricks_ui_api endpoint
+# (NoAzureDatabricksRules). front_end: users through the same endpoint in this VNet (peering / hub
+# transit is out of scope). browser_authentication: SSO endpoint (needs front_end, one per region).
+# public_network_access: false needs back_end and a CI runner inside the network (cicd.yaml runner).
+private_link:
+  back_end: false
+  front_end: false
+  browser_authentication: false
+  public_network_access: true
+# Workspace (DBFS root) storage account; name and sku apply at creation only.
+workspace_storage:
+  firewall: false                    # access connector + dfs/blob private endpoints
+  name: null                         # null = Azure picks the name
+  sku: Standard_ZRS
+  infrastructure_encryption: false   # changing it recreates the workspace
+# Enhanced security & compliance (workspace properties on Azure).
+compliance:
+  compliance_security_profile: false # needs the two settings below; cannot be disabled later
+  standards: []                      # e.g. [HIPAA, PCI_DSS]
+  enhanced_security_monitoring: false
+  automatic_cluster_update: false
+metastore: pure-westeurope           # key in account/metastores.yaml
+metastore_auto_assigned: true  # true if Databricks already attached it
+# Read by 3-registration (account-level settings of this workspace):
+restrict_workspace_admins: true   # workspace admins cannot create PATs for / run jobs as other principals
+disable_gov_tag_creation: null    # true = workspace admins cannot create governed tags (Public Preview; needs restrict_workspace_admins)
+network_policy: null              # serverless egress policy name from account/network-policies.yaml (null = default-policy)
+serverless:
+  ncc: false                      # network connectivity config bound to this workspace
+  private_endpoints: false        # NCC private endpoint rules to the lake (dfs + blob); approve them on the storage account
+# Azure OpenAI accounts (resource IDs in this subscription): the access connector gets Cognitive Services
+# OpenAI User, so service credentials on it can call them (AI Gateway model provider services, jobs).
+azure_openai_accounts: []

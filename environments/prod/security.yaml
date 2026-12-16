@@ -1,0 +1,62 @@
+# Account groups → this workspace (ADMIN | USER).
+workspace_access:
+  platform-admins: ADMIN
+  data-engineers: USER
+  data-analysts: USER
+entitlements: {}                       # e.g. data-analysts: {workspace_consume: true} (Databricks One only)
+bundles_sql_access: []                 # products whose bundles SP gets the Databricks SQL entitlement (Genie spaces)
+ip_access_lists:
+  corporate:
+    type: ALLOW
+    cidrs: [203.0.113.0/24]
+workspace_conf:
+  enableTokensConfig: "false"          # personal access tokens off: CI and bundles use OIDC
+  maxTokenLifetimeDays: "90"
+#  enableResultsDownloading: "false"   # more hardening keys: enableExportNotebook, enableNotebookTableClipboard,
+#                                     # enableUploadDataUis, storeInteractiveNotebookResultsInCustomerAccount
+token_users: []                        # groups allowed to create PATs (needs enableTokensConfig "true" and one existing PAT)
+# Key Vault-backed scope (requires key-vault.yaml enabled: true).
+secret_scopes:
+  pure-prod:
+    key_vault: true
+    acls:
+      data-engineers: READ
+    products: [sales]                  # READ for bundles-<product>-prod
+# Workspace catalog (auto-created, named after the workspace, open to all users).
+workspace_catalog:
+  name: null                           # null = workspace name with "-" → "_"
+  lock: false                          # true = only the principals below keep privileges (authoritative)
+  grants:
+    platform-admins: [ALL_PRIVILEGES]
+legacy:
+  default_catalog: null                # e.g. prod_sales (null = unchanged)
+  disable_access: false                # Hive metastore, DBFS mounts, No-isolation clusters
+  disable_dbfs: false                  # DBFS root and mounts
+aibi_embedding:
+  access_policy: null                  # ALLOW_ALL_DOMAINS | ALLOW_APPROVED_DOMAINS | DENY_ALL_DOMAINS (null = unchanged)
+  approved_domains: []
+# Job alerts: DAB looks the destination up by name (same name in every environment).
+# type: email (default) | slack | microsoft_teams | generic_webhook | pagerduty. Non-email URLs and keys come from
+# TF_VAR_notification_secrets = {"<name>": {"url": ...}} at plan and apply (write-only, never in state);
+# bump notification_secrets_version after rotating them.
+notification_destinations:
+  platform-alerts:
+    emails: [data-platform@example.com]
+#  oncall:
+#    type: pagerduty                  # secret key: integration_key
+#  team-chat:
+#    type: slack                      # secret key: url (incoming webhook)
+notification_secrets_version: 1
+# Workspace settings without their own key (Settings API v2 workspace keys, e.g. from the settings-metadata
+# endpoint; GA, Beta or Public Preview only). bool / whole number / string = generic value; maps only for the
+# settings shown. Settings with their own key above (legacy, aibi_embedding, compliance, workspace_conf) are rejected.
+settings_v2: {}
+#  llm_proxy_partner_powered: false                        # partner-powered AI features
+#  wt_ws_enable: false                                     # web terminal
+#  customerApprovedWSLoginExpirationTime: "1998-01-01T00:00:00.000Z"  # past = no Databricks personnel login
+#  workspace_label: {label: PROD, color: lime}              # Beta: badge next to the workspace name
+#  repo_allowlist_permission: {permission: ALLOWLISTED_COMMIT_PUSH}    # Beta: with workspace_conf projectsAllowList
+#  allowedAppsUserApiScopes: {allowed_scopes: [sql]}                   # Beta: [] = no user authorization for apps
+#  collaboration_platform_connectivity: {connectivity: DENY_ALL}       # ALLOW_ALL | ALLOW_SLACK | ALLOW_TEAMS | DENY_ALL
+# RBAC (Previews page): principals acting as these account groups cannot share assets the group owns.
+restricted_sharing_groups: []          # e.g. [data-engineers]; no system groups, max 100

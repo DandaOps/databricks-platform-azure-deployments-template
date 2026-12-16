@@ -1,0 +1,8 @@
+# Inbound Private Link through the account-level / custom URL (custom URLs: Public Preview), e.g. stable
+# URLs of disaster recovery: General Access private endpoint in the private endpoint subnet
+# (networking.yaml private_endpoints), registered with the account in 3-registration.
+general_access:
+  enabled: false
+  private_link_service_id: null       # regional general_access Private Link Service (docs: resources/ip-domain-region)
+  account_host: null                  # <name>.azuredatabricks.net → private DNS zone in this VNet (null = your DNS)
+  resource_guid: null                 # after 2-cloud: properties.resourceGuid of pe-<customer>-<env>-general-access
