@@ -225,6 +225,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tfplan-${{ inputs.identity }}-${{ inputs.stage }}-${{ inputs.target_env }}-${{ github.run_attempt }}
-          path: framework/stages/${{ inputs.stage }}/${{ inputs.cloud }}
+          # outside the code: the artifact can never overwrite a file that runs
+          path: ${{ runner.temp }}/tfplan
       - name: terraform apply (exact plan)
-        run: terraform apply tfplan
+        run: terraform apply "$RUNNER_TEMP/tfplan/tfplan"
